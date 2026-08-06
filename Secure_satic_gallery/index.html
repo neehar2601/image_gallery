@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description"
+        content="Dynamic image gallery powered by Amazon S3, Lambda, API Gateway, and CloudFront" />
+    <title>Cloud Gallery</title>
+    <style>
+        :root {
+            --primary: #2563eb;
+            --dark: #0f172a;
+            --muted: #64748b;
+            --surface: #ffffff;
+            --background: #f1f5f9;
+            --border: #e2e8f0;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            font-family: Arial, Helvetica, sans-serif;
+            color: var(--dark);
+            background: var(--background);
+        }
+
+        .hero {
+            position: relative;
+            min-height: 330px;
+            display: grid;
+            place-items: center;
+            overflow: hidden;
+            background: #0f172a;
+        }
+
+        .hero-slideshow {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            gap: 14px;
+            padding: 14px;
+            opacity: 0.55;
+            transform: scale(1.08);
+            filter: blur(1px);
+        }
+
+        .hero-slide {
+            flex: 1 1 0;
+            min-width: 0;
+            background-size: cover;
+            background-position: center;
+            border-radius: 14px;
+            animation: zoom 8s ease-in-out infinite alternate;
+        }
+
+        .hero-overlay {
+            position: absolute;
+            inset: 0;
+            background: linear-gradient(135deg, rgba(15, 23, 42, .88), rgba(15, 23, 42, .38));
+        }
+
+        .title-card {
+            position: relative;
+            z-index: 1;
+            max-width: 720px;
+            margin: 24px;
+            padding: 32px 40px;
+            color: white;
+            text-align: center;
+            background: rgba(15, 23, 42, .72);
+            border: 1px solid rgba(255, 255, 255, .25);
+            border-radius: 18px;
+            box-shadow: 0 18px 50px rgba(0, 0, 0, .3);
+            backdrop-filter: blur(8px);
+        }
+
+        .title-card h1 {
+            margin: 0 0 10px;
+            font-size: clamp(2rem, 5vw, 4rem);
+        }
+
+        .title-card p {
+            margin: 0;
+            color: #dbeafe;
+            font-size: 1.05rem;
+        }
+
+        main {
+            width: min(1180px, calc(100% - 32px));
+            margin: 30px auto 60px;
+        }
+
+        .toolbar {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: end;
+            gap: 14px;
+            padding: 20px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            box-shadow: 0 5px 20px rgba(15, 23, 42, .06);
+        }
+
+        .field {
+            display: flex;
+            flex-direction: column;
+            gap: 7px;
+            min-width: 220px;
+        }
+
+        label {
+            font-weight: 700;
+            font-size: .9rem;
+        }
+
+        select,
+        button {
+            min-height: 42px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 0 12px;
+            font: inherit;
+            background: white;
+        }
+
+        button {
+            cursor: pointer;
+            background: var(--primary);
+            color: white;
+            border-color: var(--primary);
+        }
+
+        button:hover {
+            background: #1d4ed8;
+        }
+
+        .status {
+            margin: 22px 0 14px;
+            color: var(--muted);
+        }
+
+        .gallery {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+            gap: 18px;
+        }
+
+        .gallery-card {
+            overflow: hidden;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            box-shadow: 0 5px 16px rgba(15, 23, 42, .08);
+            cursor: pointer;
+            transition: transform .2s ease, box-shadow .2s ease;
+        }
+
+        .gallery-card:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 12px 24px rgba(15, 23, 42, .14);
+        }
+
+        .gallery-card img {
+            display: block;
+            width: 100%;
+            height: 210px;
+            object-fit: cover;
+            background: #e2e8f0;
+        }
+
+        .caption {
+            padding: 12px;
+            color: var(--muted);
+            font-size: .9rem;
+            overflow-wrap: anywhere;
+        }
+
+        .empty,
+        .error {
+            padding: 30px;
+            text-align: center;
+            background: white;
+            border-radius: 12px;
+            color: var(--muted);
+        }
+
+        .error {
+            color: #b91c1c;
+        }
+
+        .lightbox {
+            position: fixed;
+            z-index: 10;
+            inset: 0;
+            display: none;
+            place-items: center;
+            padding: 24px;
+            background: rgba(0, 0, 0, .88);
+        }
+
+        .lightbox.open {
+            display: grid;
+        }
+
+        .lightbox img {
+            max-width: min(1100px, 95vw);
+            max-height: 88vh;
+            object-fit: contain;
+            border-radius: 8px;
+        }
+
+        .close {
+            position: absolute;
+            top: 18px;
+            right: 24px;
+            font-size: 2rem;
+            color: white;
+            cursor: pointer;
+        }
+
+        @keyframes zoom {
+            from {
+                transform: scale(1);
+            }
+
+            to {
+                transform: scale(1.08);
+            }
+        }
+
+        @media (max-width: 700px) {
+            .title-card {
+                padding: 25px 20px;
+            }
+
+            .hero-slideshow {
+                gap: 7px;
+                padding: 7px;
+            }
+
+            .hero-slide:nth-child(n+4) {
+                display: none;
+            }
+
+            .field {
+                width: 100%;
+            }
+
+            select,
+            button {
+                width: 100%;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <header class="hero">
+        <div id="heroSlideshow" class="hero-slideshow" aria-hidden="true"></div>
+        <div class="hero-overlay"></div>
+        <section class="title-card">
+            <h1>Cloud Image Gallery</h1>
+            <p>Browse images dynamically by date</p>
+        </section>
+    </header>
+
+    <main>
+        <section class="toolbar">
+            <div class="field">
+                <label for="datePicker">Select a date</label>
+                <select id="datePicker">
+                    <option value="">Loading dates...</option>
+                </select>
+            </div>
+            <button id="reloadButton" type="button">Reload images</button>
+        </section>
+
+        <p id="status" class="status" aria-live="polite">Loading gallery...</p>
+        <section id="gallery" class="gallery" aria-live="polite"></section>
+    </main>
+
+    <div id="lightbox" class="lightbox" role="dialog" aria-label="Image preview">
+        <span id="closeLightbox" class="close" aria-label="Close">&times;</span>
+        <img id="lightboxImage" src="" alt="Expanded gallery image" />
+    </div>
+
+    <script>
+        // Replace this with your deployed API Gateway endpoint.
+        // Example: https://abc123.execute-api.ap-south-1.amazonaws.com/images
+        const API_URL = "YOUR_API_GATEWAY_ENDPOINT/images";
+
+        const datePicker = document.getElementById("datePicker");
+        const reloadButton = document.getElementById("reloadButton");
+        const gallery = document.getElementById("gallery");
+        const status = document.getElementById("status");
+        const heroSlideshow = document.getElementById("heroSlideshow");
+        const lightbox = document.getElementById("lightbox");
+        const lightboxImage = document.getElementById("lightboxImage");
+        const closeLightbox = document.getElementById("closeLightbox");
+
+        let allImages = [];
+
+        function getDateFromKey(key) {
+            const match = key.match(/^images\\/(\\d{ 4} -\\d{ 2} -\\d{ 2}) \\//);
+      return match ? match[1] : "Other";
+        }
+
+        function formatDate(date) {
+            if (date === "Other") return date;
+            const value = new Date(`${date}T00:00:00`);
+            return Number.isNaN(value.getTime()) ? date : value.toLocaleDateString(undefined, {
+                year: "numeric", month: "long", day: "numeric"
+            });
+        }
+
+        function populateDatePicker(images) {
+            const dates = [...new Set(images.map(image => getDateFromKey(image.key)))]
+                .sort((a, b) => b.localeCompare(a));
+
+            datePicker.innerHTML = "";
+            dates.forEach(date => {
+                const option = document.createElement("option");
+                option.value = date;
+                option.textContent = formatDate(date);
+                datePicker.appendChild(option);
+            });
+
+            if (dates.length === 0) {
+                datePicker.innerHTML = '<option value="">No dates found</option>';
+            }
+        }
+
+        function renderGallery(images) {
+            gallery.innerHTML = "";
+
+            if (!images.length) {
+                gallery.innerHTML = '<div class="empty">No images found for the selected date.</div>';
+                status.textContent = "No images found.";
+                return;
+            }
+
+            status.textContent = `${images.length} image${images.length === 1 ? "" : "s"} found`;
+
+            images.forEach(image => {
+                const card = document.createElement("article");
+                card.className = "gallery-card";
+                card.addEventListener("click", () => openLightbox(image.url));
+
+                const img = document.createElement("img");
+                img.src = image.url;
+                img.alt = image.key;
+                img.loading = "lazy";
+                img.onerror = () => { img.alt = "Unable to load image"; };
+
+                const caption = document.createElement("div");
+                caption.className = "caption";
+                caption.textContent = image.key;
+
+                card.append(img, caption);
+                gallery.appendChild(card);
+            });
+        }
+
+        function renderSelectedDate() {
+            const selectedDate = datePicker.value;
+            const filtered = allImages.filter(image => getDateFromKey(image.key) === selectedDate);
+            renderGallery(filtered);
+        }
+
+        function renderHero(images) {
+            heroSlideshow.innerHTML = "";
+            images.slice(0, 5).forEach(image => {
+                const slide = document.createElement("div");
+                slide.className = "hero-slide";
+                slide.style.backgroundImage = `url("${image.url}")`;
+                heroSlideshow.appendChild(slide);
+            });
+        }
+
+        async function loadImages() {
+            status.textContent = "Loading gallery...";
+            gallery.innerHTML = "";
+
+            try {
+                const response = await fetch(API_URL, { cache: "no-store" });
+                if (!response.ok) throw new Error(`API request failed: ${response.status}`);
+
+                const data = await response.json();
+                allImages = Array.isArray(data.images) ? data.images : [];
+
+                populateDatePicker(allImages);
+                renderHero(allImages);
+                renderSelectedDate();
+            } catch (error) {
+                console.error(error);
+                status.textContent = "Unable to load the gallery.";
+                gallery.innerHTML = '<div class="error">Please check the API URL, API Gateway CORS settings, and Lambda response.</div>';
+            }
+        }
+
+        function openLightbox(url) {
+            lightboxImage.src = url;
+            lightbox.classList.add("open");
+        }
+
+        function closePreview() {
+            lightbox.classList.remove("open");
+            lightboxImage.src = "";
+        }
+
+        datePicker.addEventListener("change", renderSelectedDate);
+        reloadButton.addEventListener("click", loadImages);
+        closeLightbox.addEventListener("click", closePreview);
+        lightbox.addEventListener("click", event => {
+            if (event.target === lightbox) closePreview();
+        });
+        document.addEventListener("keydown", event => {
+            if (event.key === "Escape") closePreview();
+        });
+
+        loadImages();
+    </script>
+</body>
+
+</html>
