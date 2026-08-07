@@ -687,3 +687,88 @@ To remove the resources:
 6. Remove CloudWatch log groups if no longer required.
 
 Be careful: deleting an S3 bucket requires the bucket to be empty first.
+
+## 20. Migration Context
+
+### Before (Public Single-Bucket)
+
+```text
+Browser
+  ↓
+Public S3 website endpoint: felicity2025.s3-website.amazonaws.com/index.html
+  ↓ Lambda returned raw S3 keys
+  ↓ Frontend prepended CloudFront domain
+["https://felicity2025.s3.amazonaws.com/photo.jpg"]  ← publicly accessible
+```
+
+Problems with the old setup:
+
+- Single public bucket for both website files and images.
+- Direct S3 URLs fail as soon as Block Public Access is enabled.
+- Lambda returned raw object keys; the frontend had to construct CloudFront URLs.
+- API Gateway was routed through a CloudFront behavior, causing double-path issues.
+- No CDN edge caching.
+
+### After (Private Dual-Bucket + CloudFront OAC)
+
+```text
+Browser
+  ↓ HTTPS
+CloudFront dj209obmn76yt.cloudfront.net
+  ├─ /* (Default) → college-gallery-website (S3 OAC) → index.html, CSS, JS
+  └─ /images/*   → college-gallery-images  (S3 OAC) → Private image objects
+
+Browser
+  ↓ HTTPS (API Gateway URL called directly)
+API Gateway → Lambda → s3:ListBucket → college-gallery-images
+  → Returns full CloudFront URLs in JSON
+```
+
+### Issues Encountered During Migration
+
+**OAC not attached — `AccessDenied` on all requests**
+
+CloudFront returned `AccessDenied` from S3 because the OAC was created but not attached to the origin, or the bucket policy contained the wrong distribution ARN. Fix: attach OAC to each origin and verify the `AWS:SourceArn` in each bucket policy matches exactly.
+
+**Images 403 after blocking public access**
+
+Lambda was returning direct S3 URLs (`s3.amazonaws.com/...`). Once Block Public Access was enabled, those URLs returned 403. Fix: Lambda now builds and returns full CloudFront URLs using `CLOUDFRONT_DOMAIN`.
+
+**`/images/*` requests hitting the website bucket**
+
+Without a dedicated `/images/*` behavior, all requests fell through to the default behavior, which pointed at the website bucket. S3 returned `NoSuchKey`. Fix: create an `/images/*` behavior pointing to `ImagesS3Origin`. Behavior order is critical — `/images/*` must be above the default.
+
+**Double-path when API Gateway was a CloudFront origin**
+
+When API Gateway was configured as a CloudFront origin with origin path `/images`, CloudFront routed `/images` to `/images/images`, causing a 404. Fix: remove API Gateway as a CloudFront origin entirely. The frontend calls the API Gateway URL directly.
+
+**Stale cached content after migration**
+
+Old broken image URLs and the old `index.html` remained cached at CloudFront edges. Fix: run a `/*` invalidation after deploying updated files.
+
+## 21. Pro Tips
+
+- **Behavior order is priority.** `/images/*` must be above `/*` or image requests will hit the website bucket.
+- **Never use the S3 website endpoint as a CloudFront origin for OAC.** OAC requires the standard S3 REST endpoint (`bucket.s3.amazonaws.com`).
+- **Origin path in CloudFront is never a regex.** Only literal prefixes. When in doubt, leave it blank and handle routing with behavior path patterns.
+- **Do not route API Gateway through CloudFront behaviors** unless you specifically need edge caching for API responses. Direct API Gateway calls are simpler and avoid path rewriting bugs.
+- **Lambda `CLOUDFRONT_DOMAIN` must not include `https://`.** The function prepends `https://` itself.
+- **Invalidate `/*` after any website file change.** For images, invalidation is only needed if you re-upload an image with the same key.
+- **`Cache-Control: no-store` on Lambda responses** prevents the browser from caching the image list during development and testing.
+
+## 22. Monitoring and Costs
+
+Enable CloudWatch logs for Lambda, API Gateway, and CloudFront for visibility into errors and usage.
+
+Approximate costs at low-to-moderate traffic:
+
+| Service | Cost |
+|---------|------|
+| CloudFront | ~$0.0085 per 10,000 HTTPS requests + $0.085 per GB transfer |
+| API Gateway (HTTP API) | $1.00 per million requests |
+| Lambda | 1 million requests/month free; $0.20 per million after |
+| S3 storage | $0.023 per GB/month |
+| OAC signing | Free |
+
+All services are eligible for AWS Free Tier in the first 12 months.
+
