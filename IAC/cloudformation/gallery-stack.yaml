@@ -1,0 +1,386 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Dynamic Image Gallery — Private S3 (dual-bucket) + CloudFront OAC
+  + Lambda + API Gateway HTTP API.
+
+# ─────────────────────────────────────────────
+# Parameters
+# ─────────────────────────────────────────────
+Parameters:
+
+  ProjectName:
+    Type: String
+    Default: image-gallery
+    Description: Lowercase prefix used in every resource name.
+    AllowedPattern: '[a-z0-9-]+'
+    ConstraintDescription: Only lowercase letters, numbers, and hyphens.
+
+  BucketNameSuffix:
+    Type: String
+    Description: >
+      Unique suffix appended to S3 bucket names so they are globally unique.
+      Use your AWS account ID, a short random string, or any lowercase alphanumeric value.
+    MinLength: 3
+    MaxLength: 24
+    AllowedPattern: '[a-z0-9-]+'
+    ConstraintDescription: Only lowercase letters, numbers, and hyphens.
+
+  CloudFrontPriceClass:
+    Type: String
+    Default: PriceClass_100
+    AllowedValues:
+      - PriceClass_100
+      - PriceClass_200
+      - PriceClass_All
+    Description: |
+      PriceClass_100 — US, Canada, Europe (lowest cost)
+      PriceClass_200 — US, Canada, Europe, Asia, Middle East, Africa
+      PriceClass_All — All edge locations worldwide (best performance)
+
+# ─────────────────────────────────────────────
+# Resources
+# ─────────────────────────────────────────────
+Resources:
+
+  # ── S3 Buckets ────────────────────────────
+
+  WebsiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${ProjectName}-website-${BucketNameSuffix}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Purpose
+          Value: website
+
+  ImagesBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${ProjectName}-images-${BucketNameSuffix}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Purpose
+          Value: images
+
+  # ── CloudFront Origin Access Controls ─────
+
+  WebsiteOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${ProjectName}-website-oac-${BucketNameSuffix}'
+        Description: OAC for the website S3 origin
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  ImagesOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${ProjectName}-images-oac-${BucketNameSuffix}'
+        Description: OAC for the images S3 origin
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # ── CloudFront Distribution ───────────────
+
+  CloudFrontDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: !Sub '${ProjectName} Image Gallery'
+        Enabled: true
+        DefaultRootObject: index.html
+        PriceClass: !Ref CloudFrontPriceClass
+        HttpVersion: http2
+        IPV6Enabled: true
+
+        Origins:
+          - Id: WebsiteS3Origin
+            DomainName: !GetAtt WebsiteBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt WebsiteOAC.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''   # Required empty string when using OAC
+
+          - Id: ImagesS3Origin
+            DomainName: !GetAtt ImagesBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt ImagesOAC.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''   # Required empty string when using OAC
+
+        # /images/* → images bucket  (must be evaluated before default)
+        CacheBehaviors:
+          - PathPattern: /images/*
+            TargetOriginId: ImagesS3Origin
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD]
+            CachedMethods: [GET, HEAD]
+            Compress: true
+            # Managed-CachingOptimized
+            CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+
+        # Default * → website bucket
+        DefaultCacheBehavior:
+          TargetOriginId: WebsiteS3Origin
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          # Managed-CachingOptimized
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # ── S3 Bucket Policies (OAC) ─────────────
+
+  WebsiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DependsOn: CloudFrontDistribution
+    Properties:
+      Bucket: !Ref WebsiteBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudFrontReadWebsite
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub 'arn:aws:s3:::${WebsiteBucket}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub
+                  - 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${DistId}'
+                  - DistId: !Ref CloudFrontDistribution
+
+  ImagesBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DependsOn: CloudFrontDistribution
+    Properties:
+      Bucket: !Ref ImagesBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudFrontReadImages
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub 'arn:aws:s3:::${ImagesBucket}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub
+                  - 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${DistId}'
+                  - DistId: !Ref CloudFrontDistribution
+
+  # ── Lambda IAM Role ───────────────────────
+
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectName}-lambda-role-${BucketNameSuffix}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ListGalleryImages
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ListGalleryImages
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt ImagesBucket.Arn
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # ── Lambda Function ───────────────────────
+
+  GalleryLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${ProjectName}-list-images-${BucketNameSuffix}'
+      Description: Lists images from the private S3 bucket and returns CloudFront URLs.
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      MemorySize: 128
+      Environment:
+        Variables:
+          BUCKET_NAME: !Ref ImagesBucket
+          CLOUDFRONT_DOMAIN: !GetAtt CloudFrontDistribution.DomainName
+      Code:
+        ZipFile: |
+          import boto3
+          import os
+          import json
+          from urllib.parse import quote
+
+          s3 = boto3.client("s3")
+          BUCKET_NAME = os.environ["BUCKET_NAME"]
+          CLOUDFRONT_DOMAIN = os.environ["CLOUDFRONT_DOMAIN"]
+          ALLOWED_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp")
+
+          def lambda_handler(event, context):
+              query_params = event.get("queryStringParameters") or {}
+              requested_prefix = query_params.get("prefix", "").strip()
+              if requested_prefix:
+                  prefix = requested_prefix if requested_prefix.endswith("/") else requested_prefix + "/"
+              else:
+                  prefix = ""
+              paginator = s3.get_paginator("list_objects_v2")
+              images = []
+              try:
+                  for page in paginator.paginate(Bucket=BUCKET_NAME, Prefix=prefix):
+                      for obj in page.get("Contents", []):
+                          key = obj["Key"]
+                          if key.lower().endswith(ALLOWED_EXTENSIONS):
+                              encoded_key = quote(key, safe="/")
+                              images.append({
+                                  "key": key,
+                                  "url": f"https://{CLOUDFRONT_DOMAIN}/{encoded_key}"
+                              })
+                  return {
+                      "statusCode": 200,
+                      "headers": {
+                          "Content-Type": "application/json",
+                          "Access-Control-Allow-Origin": "*",
+                          "Cache-Control": "no-store"
+                      },
+                      "body": json.dumps({"images": images})
+                  }
+              except Exception as error:
+                  print(f"Error listing objects: {error}")
+                  return {
+                      "statusCode": 500,
+                      "headers": {
+                          "Content-Type": "application/json",
+                          "Access-Control-Allow-Origin": "*"
+                      },
+                      "body": json.dumps({"error": "Unable to list gallery images"})
+                  }
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # ── API Gateway HTTP API ──────────────────
+
+  GalleryHttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub '${ProjectName}-api-${BucketNameSuffix}'
+      Description: HTTP API for listing gallery images via Lambda
+      ProtocolType: HTTP
+      CorsConfiguration:
+        AllowOrigins:
+          - !Sub 'https://${CloudFrontDistribution.DomainName}'
+        AllowMethods:
+          - GET
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+        MaxAge: 300
+
+  LambdaIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref GalleryHttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub
+        - 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations'
+        - LambdaArn: !GetAtt GalleryLambda.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 29000
+
+  ImagesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref GalleryHttpApi
+      RouteKey: 'GET /images'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+
+  ApiDefaultStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref GalleryHttpApi
+      StageName: '$default'
+      AutoDeploy: true
+
+  LambdaApiGwPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt GalleryLambda.Arn
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub
+        - 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*/*/images'
+        - ApiId: !Ref GalleryHttpApi
+
+# ─────────────────────────────────────────────
+# Outputs
+# ─────────────────────────────────────────────
+Outputs:
+
+  CloudFrontURL:
+    Description: Gallery website URL (CloudFront)
+    Value: !Sub 'https://${CloudFrontDistribution.DomainName}'
+    Export:
+      Name: !Sub '${ProjectName}-cloudfront-url'
+
+  CloudFrontDistributionId:
+    Description: CloudFront distribution ID - use this for cache invalidations
+    Value: !Ref CloudFrontDistribution
+    Export:
+      Name: !Sub '${ProjectName}-distribution-id'
+
+  ApiGatewayURL:
+    Description: API Gateway endpoint - set this as API_URL in the frontend
+    Value: !Sub 'https://${GalleryHttpApi}.execute-api.${AWS::Region}.amazonaws.com/images'
+    Export:
+      Name: !Sub '${ProjectName}-api-url'
+
+  WebsiteBucketName:
+    Description: Upload index.html, CSS, and JS to this bucket
+    Value: !Ref WebsiteBucket
+    Export:
+      Name: !Sub '${ProjectName}-website-bucket'
+
+  ImagesBucketName:
+    Description: Upload images under the images/ prefix in this bucket
+    Value: !Ref ImagesBucket
+    Export:
+      Name: !Sub '${ProjectName}-images-bucket'
+
+  LambdaFunctionName:
+    Description: Lambda function name
+    Value: !Ref GalleryLambda

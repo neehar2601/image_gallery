@@ -272,14 +272,7 @@ Create a Lambda execution role with:
       "Sid": "ListGalleryImages",
       "Effect": "Allow",
       "Action": "s3:ListBucket",
-      "Resource": "arn:aws:s3:::college-gallery-images",
-      "Condition": {
-        "StringLike": {
-          "s3:prefix": [
-            "images/*"
-          ]
-        }
-      }
+      "Resource": "arn:aws:s3:::college-gallery-images"
     }
   ]
 }
